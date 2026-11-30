@@ -6,6 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "typecheck": "tsc --noEmit",
     "prebuild": "node prepare-worker.mjs",
     "predev": "node prepare-worker.mjs"
   },

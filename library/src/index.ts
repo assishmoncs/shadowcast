@@ -24,6 +24,7 @@ export {
 } from './cache/types.js';
 
 export { SignalingClient } from './signaling/SignalingClient.js';
+export type { SignalingClientOptions, SignalingMessageHandler } from './signaling/SignalingClient.js';
 export { MeshManager } from './mesh/MeshManager.js';
 export { PeerConnection } from './mesh/PeerConnection.js';
 export { ChunkSender } from './transfer/ChunkSender.js';
@@ -45,6 +46,8 @@ export type {
   PendingAsset,
   ShadowCastConfig,
   AssetIntegrity,
+  CacheStats,
+  RequestAssetOptions,
   ShadowCastStats,
   SignalingMessagePayload,
   SwarmBitfieldMessage,
@@ -54,6 +57,7 @@ export type {
 } from './core/types.js';
 export {
   DEFAULT_CHUNK_SIZE,
+  DEFAULT_MAX_PEERS,
   DEFAULT_ROOM,
   DEFAULT_SIGNALING_URL,
   DEFAULT_ICE_SERVERS,

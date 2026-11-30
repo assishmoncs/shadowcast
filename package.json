@@ -9,6 +9,7 @@
   ],
   "scripts": {
     "build": "npm run build -w library && npm run build -w demo",
+    "typecheck": "npm run typecheck -w library && npm run build -w library && npm run typecheck -w demo",
     "test": "npm run test -w library",
     "test:e2e": "npm run build && playwright test",
     "dev:library": "npm run dev -w library",

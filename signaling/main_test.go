@@ -36,14 +36,14 @@ func dialWS(t *testing.T, serverURL string, headers http.Header) *websocket.Conn
 	return conn
 }
 
-func readJSONMsg(t *testing.T, conn *websocket.Conn) map[string]interface{} {
+func readJSONMsg(t *testing.T, conn *websocket.Conn) map[string]any {
 	t.Helper()
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	_, data, err := conn.ReadMessage()
 	if err != nil {
 		t.Fatalf("failed to read websocket message: %v", err)
 	}
-	var msg map[string]interface{}
+	var msg map[string]any
 	if err := json.Unmarshal(data, &msg); err != nil {
 		t.Fatalf("failed to unmarshal message: %v", err)
 	}
@@ -57,18 +57,24 @@ func TestHealthAndMetricsEndpoints(t *testing.T) {
 
 	// 1. /healthz
 	resp, err := http.Get(ts.URL + "/healthz")
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 OK from /healthz, got %v, err=%v", resp, err)
+	if err != nil {
+		t.Fatalf("expected 200 OK from /healthz, err=%v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK from /healthz, got %d", resp.StatusCode)
 	}
 
 	// 2. /ready
 	resp, err = http.Get(ts.URL + "/ready")
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 OK from /ready, got %v, err=%v", resp, err)
+	if err != nil {
+		t.Fatalf("expected 200 OK from /ready, err=%v", err)
 	}
-	var readyPayload map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&readyPayload); err != nil {
-		t.Fatalf("failed to decode /ready JSON: %v", err)
+	var readyPayload map[string]any
+	decodeErr := json.NewDecoder(resp.Body).Decode(&readyPayload)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || decodeErr != nil {
+		t.Fatalf("expected 200 OK JSON from /ready, status=%d err=%v", resp.StatusCode, decodeErr)
 	}
 	if readyPayload["status"] != "ready" {
 		t.Fatalf("expected status=ready, got %v", readyPayload["status"])
@@ -76,13 +82,19 @@ func TestHealthAndMetricsEndpoints(t *testing.T) {
 
 	// 3. /metrics
 	resp, err = http.Get(ts.URL + "/metrics")
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 OK from /metrics, got %v, err=%v", resp, err)
+	if err != nil {
+		t.Fatalf("expected 200 OK from /metrics, err=%v", err)
 	}
 	buf := new(bytes.Buffer)
 	_, _ = buf.ReadFrom(resp.Body)
-	if !strings.Contains(buf.String(), "shadowcast_active_clients") {
-		t.Fatalf("expected prometheus metrics output, got: %s", buf.String())
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK from /metrics, got %d", resp.StatusCode)
+	}
+	metricsBody := buf.String()
+	if !strings.Contains(metricsBody, "shadowcast_active_clients") ||
+		!strings.Contains(metricsBody, "shadowcast_connections_total") {
+		t.Fatalf("expected prometheus metrics output, got: %s", metricsBody)
 	}
 }
 
@@ -107,7 +119,7 @@ func TestWebSocketJoinAndSignalingRelay(t *testing.T) {
 	}
 
 	// Peer 1 joins room with explicit client ID
-	_ = c1.WriteJSON(map[string]interface{}{
+	_ = c1.WriteJSON(map[string]any{
 		"type": "join",
 		"room": "test-room",
 		"from": "peer-alpha",
@@ -118,7 +130,7 @@ func TestWebSocketJoinAndSignalingRelay(t *testing.T) {
 	}
 
 	// Peer 2 joins same room with explicit client ID
-	_ = c2.WriteJSON(map[string]interface{}{
+	_ = c2.WriteJSON(map[string]any{
 		"type": "join",
 		"room": "test-room",
 		"from": "peer-beta",
@@ -127,7 +139,7 @@ func TestWebSocketJoinAndSignalingRelay(t *testing.T) {
 	if roomPeers2["type"] != "room-peers" {
 		t.Fatalf("expected room-peers for peer-beta, got %v", roomPeers2)
 	}
-	peersSlice, ok := roomPeers2["peers"].([]interface{})
+	peersSlice, ok := roomPeers2["peers"].([]any)
 	if !ok || len(peersSlice) != 1 || peersSlice[0] != "peer-alpha" {
 		t.Fatalf("expected peers=[peer-alpha], got %v", roomPeers2["peers"])
 	}
@@ -139,10 +151,10 @@ func TestWebSocketJoinAndSignalingRelay(t *testing.T) {
 	}
 
 	// Peer 1 sends WebRTC offer to peer-beta
-	_ = c1.WriteJSON(map[string]interface{}{
+	_ = c1.WriteJSON(map[string]any{
 		"type":   "offer",
 		"target": "peer-beta",
-		"sdp":    map[string]interface{}{"type": "offer", "sdp": "v=0..."},
+		"sdp":    map[string]any{"type": "offer", "sdp": "v=0..."},
 	})
 
 	offerMsg := readJSONMsg(t, c2)

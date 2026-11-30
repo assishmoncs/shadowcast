@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { ShadowCast, TransferSource, ConnectionState, generateUUID } from 'shadowcast';
 import PeerGraph from './components/PeerGraph';
@@ -9,8 +9,8 @@ interface TransferLogEntry {
   id: string;
   url: string;
   source: TransferSource;
-  bytes: number;
-  durationMs: number;
+  bytes: number | null;
+  durationMs: number | null;
   timestamp: string;
 }
 
@@ -45,11 +45,23 @@ function formatBytes(bytes: number): string {
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
 }
 
+function truncateUrl(url: string, maxLength = 45): string {
+  return url.length > maxLength ? `${url.slice(0, maxLength)}...` : url;
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
 export default function ShadowCastDemo() {
   const [connectionStatus, setConnectionStatus] = useState<ConnectionState>('connecting');
   const [peersCount, setPeersCount] = useState(0);
+  const [peerIds, setPeerIds] = useState<string[]>([]);
   const [bandwidthSaved, setBandwidthSaved] = useState(0);
+  const [offloadRatio, setOffloadRatio] = useState(0);
   const [cacheHits, setCacheHits] = useState(0);
+  const [cacheSizeBytes, setCacheSizeBytes] = useState(0);
+  const [cacheEntriesCount, setCacheEntriesCount] = useState(0);
   const [totalTransfers, setTotalTransfers] = useState(0);
   const [isSwRegistered, setIsSwRegistered] = useState(false);
   const [isSwUpdating, setIsSwUpdating] = useState(false);
@@ -67,6 +79,19 @@ export default function ShadowCastDemo() {
   const [logs, setLogs] = useState<TransferLogEntry[]>([]);
 
   const scRef = useRef<ShadowCast | null>(null);
+
+  const refreshCacheStats = useCallback(async (sc: ShadowCast | null) => {
+    if (!sc) return;
+    try {
+      const stats = await sc.getCacheStats();
+      if (scRef.current === sc) {
+        setCacheSizeBytes(stats.sizeBytes);
+        setCacheEntriesCount(stats.entriesCount);
+      }
+    } catch {
+      // Ignore if instance was destroyed while reading cache stats
+    }
+  }, []);
 
   useEffect(() => {
     const signalingUrl = process.env.NEXT_PUBLIC_SIGNALING_URL || 'ws://localhost:8080/ws';
@@ -93,10 +118,12 @@ export default function ShadowCastDemo() {
 
     const unsubPeerJoin = sc.on('peer:join', ({ totalPeers }) => {
       setPeersCount(totalPeers);
+      setPeerIds(sc.getPeerIds());
     });
 
     const unsubPeerLeave = sc.on('peer:leave', ({ totalPeers }) => {
       setPeersCount(totalPeers);
+      setPeerIds(sc.getPeerIds());
     });
 
     const unsubProgress = sc.on('transfer:progress', ({ percent }) => {
@@ -109,11 +136,12 @@ export default function ShadowCastDemo() {
       setLastBytes(bytes);
       setProgressPercent(100);
       setTotalTransfers((prev) => prev + 1);
+      setOffloadRatio(Math.round(sc.stats.p2pOffloadRatio * 100));
 
       setLogs((prev) => [
         {
           id: generateUUID(),
-          url: url.slice(0, 45) + '...',
+          url: truncateUrl(url),
           source,
           bytes,
           durationMs,
@@ -121,20 +149,33 @@ export default function ShadowCastDemo() {
         },
         ...prev.slice(0, 9),
       ]);
+      void refreshCacheStats(sc);
     });
 
     const unsubSaved = sc.on('bandwidth:saved', ({ cumulativeBytes }) => {
       setBandwidthSaved(cumulativeBytes);
     });
 
-    const unsubCacheHit = () => {
+    const unsubHit = sc.on('cache:hit', ({ url }) => {
       setCacheHits((prev) => prev + 1);
       setCurrentSource('cache');
-    };
-    const unsubHit = sc.on('cache:hit', unsubCacheHit);
+      setLastDurationMs(0);
+      setLogs((prev) => [
+        {
+          id: generateUUID(),
+          url: truncateUrl(url),
+          source: 'cache',
+          bytes: null,
+          durationMs: 0,
+          timestamp: new Date().toLocaleTimeString(),
+        },
+        ...prev.slice(0, 9),
+      ]);
+    });
 
     // Connect to room gracefully (falls back to HTTP/Cache if signaling is unreachable)
     void sc.connect('shadowcast-global').catch(() => {});
+    void refreshCacheStats(sc);
 
     // Check if SW is already registered
     if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
@@ -160,16 +201,20 @@ export default function ShadowCastDemo() {
       unsubHit();
       sc.destroy();
     };
-  }, []);
+  }, [refreshCacheStats]);
 
   useEffect(() => {
     const sc = scRef.current;
-    return () => { if (assetUrl) sc?.releaseAsset(assetUrl); };
+    return () => {
+      if (assetUrl) sc?.releaseAsset(assetUrl);
+    };
   }, [assetUrl]);
 
   useEffect(() => {
     const sc = scRef.current;
-    return () => { for (const url of galleryUrls) sc?.releaseAsset(url); };
+    return () => {
+      for (const url of galleryUrls) sc?.releaseAsset(url);
+    };
   }, [galleryUrls]);
 
   const handleToggleServiceWorker = async () => {
@@ -196,6 +241,8 @@ export default function ShadowCastDemo() {
     setGalleryUrls([]);
     setCurrentSource(null);
     setCacheHits(0);
+    setCacheSizeBytes(0);
+    setCacheEntriesCount(0);
   };
 
   const handleLoadAsset = async () => {
@@ -212,9 +259,9 @@ export default function ShadowCastDemo() {
     try {
       const blobUrl = await scRef.current.requestAsset(selectedUrl);
       setAssetUrl(blobUrl);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      setError(err.message || 'Failed to transfer asset');
+      setError(getErrorMessage(err, 'Failed to transfer asset'));
     } finally {
       setIsLoading(false);
     }
@@ -233,12 +280,12 @@ export default function ShadowCastDemo() {
     try {
       const sc = scRef.current;
       const results = await Promise.allSettled(GALLERY_PRESETS.map((url) => sc.requestAsset(url)));
-      const urls = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
+      const urls = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
       setGalleryUrls(urls);
       if (urls.length < results.length) setError('Some gallery images could not be loaded');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      setError(err.message || 'Failed to transfer swarm gallery');
+      setError(getErrorMessage(err, 'Failed to transfer swarm gallery'));
     } finally {
       setIsLoading(false);
     }
@@ -302,7 +349,7 @@ export default function ShadowCastDemo() {
           </div>
 
           {/* Interactive Animated Peer Graph */}
-          <PeerGraph peersCount={peersCount} activeSource={currentSource} isStreaming={isLoading} />
+          <PeerGraph peersCount={peersCount} peerIds={peerIds} activeSource={currentSource} isStreaming={isLoading} />
 
           <div className="stats-grid">
             <div className="stat-card">
@@ -311,7 +358,7 @@ export default function ShadowCastDemo() {
             </div>
 
             <div className="stat-card">
-              <div className="stat-label">Origin Bandwidth Saved</div>
+              <div className="stat-label">Origin Bandwidth Saved ({offloadRatio}%)</div>
               <div className="stat-value highlight">{formatBytes(bandwidthSaved)}</div>
             </div>
 
@@ -341,9 +388,9 @@ export default function ShadowCastDemo() {
             }}
           >
             <div>
-              <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>Persistent Cache & Interception</div>
+              <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>Persistent Cache &amp; Interception</div>
               <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                IndexedDB driver active (cross-session persistent)
+                {cacheEntriesCount} cached {cacheEntriesCount === 1 ? 'asset' : 'assets'} ({formatBytes(cacheSizeBytes)})
               </div>
             </div>
             <div style={{ display: 'flex', gap: '0.5rem' }}>
@@ -461,8 +508,8 @@ export default function ShadowCastDemo() {
                       <td>
                         <span className={`asset-meta-badge ${log.source}`}>{log.source}</span>
                       </td>
-                      <td>{formatBytes(log.bytes)}</td>
-                      <td>{log.durationMs}ms</td>
+                      <td>{log.bytes !== null ? formatBytes(log.bytes) : 'cached'}</td>
+                      <td>{log.durationMs !== null ? `${log.durationMs}ms` : '—'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -495,7 +542,7 @@ export default function ShadowCastDemo() {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
                 {galleryUrls.map((url, i) => (
                   <div
-                    key={i}
+                    key={url}
                     style={{
                       height: '160px',
                       borderRadius: '10px',

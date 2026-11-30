@@ -35,10 +35,25 @@ export interface AssetIntegrity {
   mimeType: string;
 }
 
+export interface RequestAssetOptions {
+  signal?: AbortSignal;
+}
+
+export interface CacheStats {
+  sizeBytes: number;
+  entriesCount: number;
+}
+
 export interface ShadowCastConfig {
   signalingUrl?: string;
+  authToken?: string;
   defaultRoom?: string;
   iceServers?: RTCIceServer[];
+  maxPeers?: number;
+  autoReconnect?: boolean;
+  maxReconnectAttempts?: number;
+  reconnectBaseDelayMs?: number;
+  reconnectMaxDelayMs?: number;
   chunkSize?: number;
   p2pTimeout?: number;
   peerWaitTimeout?: number;
@@ -87,14 +102,17 @@ export type TransferSource = 'p2p' | 'http' | 'cache';
 export interface ShadowCastStats {
   peersCount: number;
   isConnected: boolean;
+  connectionState: ConnectionState;
   cumulativeBandwidthSaved: number;
   totalP2PBytes: number;
   totalHttpBytes: number;
+  p2pOffloadRatio: number;
   cacheHits: number;
   transfersCount: number;
 }
 
 export const DEFAULT_CHUNK_SIZE = 64 * 1024;
+export const DEFAULT_MAX_PEERS = 12;
 export const MAX_SWARM_CHUNKS = 4096;
 export const MAX_SWARM_ASSET_BYTES = 64 * 1024 * 1024;
 export const DEFAULT_ROOM = 'shadowcast-global';

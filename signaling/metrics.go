@@ -16,19 +16,19 @@ type ServerMetrics struct {
 	totalRateLimitHits atomic.Uint64
 }
 
-func handleHealthz(w http.ResponseWriter, r *http.Request) {
+func handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte("OK"))
+	_, _ = w.Write([]byte("OK"))
 }
 
-func (s *SignalingServer) handleReady(w http.ResponseWriter, r *http.Request) {
+func (s *SignalingServer) handleReady(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	roomCount := len(s.rooms)
 	clientCount := len(s.clients)
 	closing := s.closing
 	s.mu.Unlock()
 
-	status := map[string]interface{}{
+	status := map[string]any{
 		"status":            "ready",
 		"uptime_seconds":    time.Since(s.metrics.startTime).Seconds(),
 		"active_rooms":      roomCount,
@@ -47,7 +47,7 @@ func (s *SignalingServer) handleReady(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(status)
 }
 
-func (s *SignalingServer) handleMetrics(w http.ResponseWriter, r *http.Request) {
+func (s *SignalingServer) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	roomCount := len(s.rooms)
 	clientCount := len(s.clients)
@@ -61,6 +61,10 @@ func (s *SignalingServer) handleMetrics(w http.ResponseWriter, r *http.Request) 
 	fmt.Fprintf(w, "# HELP shadowcast_active_rooms Current number of active rooms\n")
 	fmt.Fprintf(w, "# TYPE shadowcast_active_rooms gauge\n")
 	fmt.Fprintf(w, "shadowcast_active_rooms %d\n", roomCount)
+
+	fmt.Fprintf(w, "# HELP shadowcast_connections_total Total WebSocket connections accepted\n")
+	fmt.Fprintf(w, "# TYPE shadowcast_connections_total counter\n")
+	fmt.Fprintf(w, "shadowcast_connections_total %d\n", s.metrics.totalConnections.Load())
 
 	fmt.Fprintf(w, "# HELP shadowcast_messages_in_total Total incoming signaling messages\n")
 	fmt.Fprintf(w, "# TYPE shadowcast_messages_in_total counter\n")

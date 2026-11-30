@@ -4,7 +4,7 @@
 
 import { PeerConnection } from './PeerConnection.js';
 import { SignalingClient } from '../signaling/SignalingClient.js';
-import { DEFAULT_ICE_SERVERS, SignalingMessagePayload } from '../core/types.js';
+import { DEFAULT_ICE_SERVERS, DEFAULT_MAX_PEERS, SignalingMessagePayload } from '../core/types.js';
 
 export interface MeshManagerCallbacks {
   onPeerJoin?: (peerId: string, totalPeers: number) => void;
@@ -17,13 +17,17 @@ export class MeshManager {
   private activeOpenPeers: Set<string> = new Set();
   private peerWaiters: Set<(ready: boolean) => void> = new Set();
   private pendingIce = new Map<string, RTCIceCandidateInit[]>();
+  private readonly maxPeers: number;
 
   constructor(
     public localPeerId: string,
     private signalingClient: SignalingClient,
     private iceServers: RTCIceServer[] = DEFAULT_ICE_SERVERS,
-    private callbacks: MeshManagerCallbacks
-  ) {}
+    private callbacks: MeshManagerCallbacks,
+    maxPeers: number = DEFAULT_MAX_PEERS
+  ) {
+    this.maxPeers = Number.isFinite(maxPeers) && maxPeers >= 1 ? Math.floor(maxPeers) : DEFAULT_MAX_PEERS;
+  }
 
   shouldInitiate(remotePeerId: string): boolean {
     return this.localPeerId < remotePeerId;
@@ -86,7 +90,8 @@ export class MeshManager {
 
   async maybeInitiateOffer(peerId: string): Promise<void> {
     if (typeof peerId !== 'string' || !peerId || peerId === this.localPeerId ||
-        !this.shouldInitiate(peerId) || this.peers.has(peerId)) {
+        !this.shouldInitiate(peerId) || this.peers.has(peerId) ||
+        this.peers.size >= this.maxPeers) {
       return;
     }
     await this.initiateOffer(peerId);
@@ -149,6 +154,9 @@ export class MeshManager {
     if (typeof fromId !== 'string' || !fromId || fromId === this.localPeerId || !msg.sdp) return;
 
     const existing = this.peers.get(fromId);
+    if (!existing && this.peers.size >= this.maxPeers) {
+      return;
+    }
     if (existing?.pc.remoteDescription && existing.pc.signalingState === 'stable') {
       return;
     }
@@ -187,6 +195,7 @@ export class MeshManager {
     if (typeof fromId !== 'string' || !fromId || fromId === this.localPeerId || !msg.candidate) return;
     const peer = this.peers.get(fromId);
     if (!peer) {
+      if (this.peers.size >= this.maxPeers) return;
       const candidates = this.pendingIce.get(fromId) ?? [];
       if (candidates.length < 128 && (candidates.length > 0 || this.pendingIce.size < 128)) {
         candidates.push(msg.candidate);

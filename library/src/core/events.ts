@@ -31,16 +31,18 @@ interface WrappedListener<T> {
 }
 
 export class EventEmitter<Events = ShadowCastEventMap> {
-  private listeners: Map<keyof Events, Set<WrappedListener<any>>> = new Map();
+  private listeners: Map<keyof Events, Set<WrappedListener<unknown>>> = new Map();
 
   on<K extends keyof Events>(event: K, listener: EventListener<Events[K]>): () => void {
     if (typeof listener !== 'function') {
       return () => {};
     }
-    if (!this.listeners.has(event)) {
-      this.listeners.set(event, new Set());
+    let set = this.listeners.get(event);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(event, set);
     }
-    this.listeners.get(event)!.add(listener);
+    set.add(listener as WrappedListener<unknown>);
 
     return () => this.off(event, listener);
   }
@@ -61,8 +63,9 @@ export class EventEmitter<Events = ShadowCastEventMap> {
     const set = this.listeners.get(event);
     if (!set) return;
 
+    const target = listener as WrappedListener<unknown>;
     for (const item of set) {
-      if (item === listener || item.__originalListener === listener) {
+      if (item === target || item.__originalListener === target) {
         set.delete(item);
       }
     }
@@ -81,8 +84,10 @@ export class EventEmitter<Events = ShadowCastEventMap> {
     };
     for (const listener of Array.from(set)) {
       try {
-        const result = listener(data) as PromiseLike<void> | undefined;
-        if (typeof result?.then === 'function') void Promise.resolve(result).catch(report);
+        const result = (listener as (payload: Events[K]) => unknown)(data);
+        if (result && typeof (result as PromiseLike<void>).then === 'function') {
+          void Promise.resolve(result).catch(report);
+        }
       } catch (err) {
         report(err);
       }

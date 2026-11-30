@@ -2,6 +2,15 @@ import { SignalingMessagePayload } from '../core/types.js';
 
 export type SignalingMessageHandler = (msg: SignalingMessagePayload) => void;
 
+export interface SignalingClientOptions {
+  connectTimeoutMs?: number;
+  authToken?: string;
+  autoReconnect?: boolean;
+  maxReconnectAttempts?: number;
+  reconnectBaseDelayMs?: number;
+  reconnectMaxDelayMs?: number;
+}
+
 interface Connection {
   socket: WebSocket;
   room: string;
@@ -11,20 +20,67 @@ interface Connection {
   finish: (error?: Error) => void;
 }
 
+function buildSocketUrl(baseUrl: string, authToken?: string): string {
+  if (!authToken) return baseUrl;
+  try {
+    const parsed = new URL(baseUrl);
+    if (!parsed.searchParams.has('token')) {
+      parsed.searchParams.set('token', authToken);
+    }
+    return parsed.toString();
+  } catch {
+    const separator = baseUrl.includes('?') ? '&' : '?';
+    return `${baseUrl}${separator}token=${encodeURIComponent(authToken)}`;
+  }
+}
+
 export class SignalingClient {
   private connection: Connection | null = null;
   private messageHandlers = new Set<SignalingMessageHandler>();
   private closeHandlers = new Set<() => void>();
+  private reconnectingHandlers = new Set<(attempt: number) => void>();
+  private reconnectedHandlers = new Set<() => void>();
+
+  private readonly connectTimeoutMs: number;
+  private readonly authToken?: string;
+  private readonly autoReconnect: boolean;
+  private readonly maxReconnectAttempts: number;
+  private readonly reconnectBaseDelayMs: number;
+  private readonly reconnectMaxDelayMs: number;
+
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts = 0;
+  private lastSession: { room: string; peerId: string } | null = null;
 
   constructor(
     public readonly url: string,
-    private readonly connectTimeoutMs: number = 10000
-  ) {}
+    optionsOrTimeout: number | SignalingClientOptions = 10000
+  ) {
+    const opts: SignalingClientOptions = typeof optionsOrTimeout === 'number'
+      ? { connectTimeoutMs: optionsOrTimeout }
+      : optionsOrTimeout;
+    this.connectTimeoutMs = Number.isFinite(opts.connectTimeoutMs) && opts.connectTimeoutMs! > 0
+      ? opts.connectTimeoutMs!
+      : 10000;
+    this.authToken = opts.authToken || undefined;
+    this.autoReconnect = opts.autoReconnect ?? false;
+    this.maxReconnectAttempts = Number.isFinite(opts.maxReconnectAttempts) && opts.maxReconnectAttempts! >= 0
+      ? Math.floor(opts.maxReconnectAttempts!)
+      : 10;
+    this.reconnectBaseDelayMs = Number.isFinite(opts.reconnectBaseDelayMs) && opts.reconnectBaseDelayMs! > 0
+      ? opts.reconnectBaseDelayMs!
+      : 1000;
+    this.reconnectMaxDelayMs = Number.isFinite(opts.reconnectMaxDelayMs) && opts.reconnectMaxDelayMs! > 0
+      ? opts.reconnectMaxDelayMs!
+      : 30000;
+  }
 
   async connect(room: string, peerId: string): Promise<void> {
     if (!room || !peerId) {
       throw new Error('[SignalingClient] Room and peer IDs are required');
     }
+
+    this.cancelReconnect();
 
     const current = this.connection;
     if (current?.room === room && current.peerId === peerId) {
@@ -33,7 +89,7 @@ export class SignalingClient {
 
     const reuseSocket = this.isConnected && current?.peerId === peerId;
     if (!reuseSocket) this.disconnect();
-    const socket = reuseSocket ? current.socket : new WebSocket(this.url);
+    const socket = reuseSocket ? current.socket : new WebSocket(buildSocketUrl(this.url, this.authToken));
     let finish!: Connection['finish'];
     const joined = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -79,6 +135,8 @@ export class SignalingClient {
           return;
         }
         connection.ready = true;
+        this.reconnectAttempts = 0;
+        this.lastSession = { room, peerId };
         connection.finish();
       }
       // The initial server-generated ID predates room admission.
@@ -101,6 +159,64 @@ export class SignalingClient {
     return joined;
   }
 
+  private cancelReconnect(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (!this.autoReconnect || !this.lastSession) return;
+    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
+      for (const handler of Array.from(this.closeHandlers)) {
+        try {
+          handler();
+        } catch (err) {
+          console.error('[SignalingClient] Error in close handler:', err);
+        }
+      }
+      return;
+    }
+
+    const attempt = ++this.reconnectAttempts;
+    const expDelay = Math.min(
+      this.reconnectBaseDelayMs * Math.pow(2, attempt - 1),
+      this.reconnectMaxDelayMs
+    );
+    const jitter = expDelay * (0.2 * Math.random());
+    const delayMs = Math.round(expDelay + jitter);
+    const session = this.lastSession;
+
+    for (const handler of Array.from(this.reconnectingHandlers)) {
+      try {
+        handler(attempt);
+      } catch (err) {
+        console.error('[SignalingClient] Error in reconnecting handler:', err);
+      }
+    }
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.lastSession || this.lastSession !== session) return;
+      void this.connect(session.room, session.peerId)
+        .then(() => {
+          for (const handler of Array.from(this.reconnectedHandlers)) {
+            try {
+              handler();
+            } catch (err) {
+              console.error('[SignalingClient] Error in reconnected handler:', err);
+            }
+          }
+        })
+        .catch(() => {
+          if (this.lastSession === session) {
+            this.scheduleReconnect();
+          }
+        });
+    }, delayMs);
+  }
+
   private close(error: Error, notify = false): void {
     const connection = this.connection;
     if (!connection) return;
@@ -115,6 +231,10 @@ export class SignalingClient {
     }
 
     if (notify && connection.ready) {
+      if (this.autoReconnect && this.lastSession && this.reconnectAttempts < this.maxReconnectAttempts) {
+        this.scheduleReconnect();
+        return;
+      }
       for (const handler of Array.from(this.closeHandlers)) {
         try {
           handler();
@@ -133,6 +253,16 @@ export class SignalingClient {
   onClose(handler: () => void): () => void {
     this.closeHandlers.add(handler);
     return () => this.closeHandlers.delete(handler);
+  }
+
+  onReconnecting(handler: (attempt: number) => void): () => void {
+    this.reconnectingHandlers.add(handler);
+    return () => this.reconnectingHandlers.delete(handler);
+  }
+
+  onReconnected(handler: () => void): () => void {
+    this.reconnectedHandlers.add(handler);
+    return () => this.reconnectedHandlers.delete(handler);
   }
 
   send(msg: SignalingMessagePayload): boolean {
@@ -159,6 +289,9 @@ export class SignalingClient {
   }
 
   disconnect(notifyClose: boolean = false): void {
+    this.cancelReconnect();
+    this.lastSession = null;
+    this.reconnectAttempts = 0;
     this.close(new Error('[SignalingClient] Connection canceled'), notifyClose);
   }
 

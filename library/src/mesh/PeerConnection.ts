@@ -10,11 +10,14 @@ export interface PeerConnectionCallbacks {
   onDisconnect: () => void;
 }
 
+const DISCONNECT_GRACE_MS = 5000;
+
 export class PeerConnection {
   public pc: RTCPeerConnection;
   public dc: RTCDataChannel | null = null;
   private pendingIceCandidates: RTCIceCandidateInit[] = [];
   private readonly writableWaiters = new Set<(writable: boolean) => void>();
+  private disconnectGraceTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
 
   constructor(
@@ -26,6 +29,27 @@ export class PeerConnection {
     this.setupPeerConnection();
   }
 
+  private clearDisconnectGrace(): void {
+    if (this.disconnectGraceTimer !== null) {
+      clearTimeout(this.disconnectGraceTimer);
+      this.disconnectGraceTimer = null;
+    }
+  }
+
+  private scheduleDisconnectGrace(): void {
+    if (this.closed || this.disconnectGraceTimer !== null) return;
+    this.disconnectGraceTimer = setTimeout(() => {
+      this.disconnectGraceTimer = null;
+      if (this.closed) return;
+      if (
+        this.pc.connectionState === 'disconnected' ||
+        this.pc.iceConnectionState === 'disconnected'
+      ) {
+        this.callbacks.onDisconnect();
+      }
+    }, DISCONNECT_GRACE_MS);
+  }
+
   private setupPeerConnection(): void {
     this.pc.onicecandidate = (event) => {
       if (!this.closed && event.candidate) {
@@ -35,14 +59,26 @@ export class PeerConnection {
 
     this.pc.onconnectionstatechange = () => {
       if (this.closed) return;
-      if (['failed', 'closed'].includes(this.pc.connectionState)) {
+      const state = this.pc.connectionState;
+      if (state === 'connected') {
+        this.clearDisconnectGrace();
+      } else if (state === 'disconnected') {
+        this.scheduleDisconnectGrace();
+      } else if (state === 'failed' || state === 'closed') {
+        this.clearDisconnectGrace();
         this.callbacks.onDisconnect();
       }
     };
 
     this.pc.oniceconnectionstatechange = () => {
       if (this.closed) return;
-      if (['failed', 'closed'].includes(this.pc.iceConnectionState)) {
+      const state = this.pc.iceConnectionState;
+      if (state === 'connected' || state === 'completed') {
+        this.clearDisconnectGrace();
+      } else if (state === 'disconnected') {
+        this.scheduleDisconnectGrace();
+      } else if (state === 'failed' || state === 'closed') {
+        this.clearDisconnectGrace();
         this.callbacks.onDisconnect();
       }
     };
@@ -70,6 +106,7 @@ export class PeerConnection {
 
     this.dc.onopen = () => {
       if (!this.closed) {
+        this.clearDisconnectGrace();
         this.callbacks.onDataChannelOpen();
       }
     };
@@ -82,6 +119,7 @@ export class PeerConnection {
 
     this.dc.onclose = () => {
       if (!this.closed) {
+        this.clearDisconnectGrace();
         this.callbacks.onDataChannelClose();
       }
     };
@@ -183,6 +221,7 @@ export class PeerConnection {
 
   close(): void {
     this.closed = true;
+    this.clearDisconnectGrace();
     this.notifyWritable(false);
     this.pendingIceCandidates = [];
 

@@ -5,11 +5,12 @@ import { TransferSource } from 'shadowcast';
 
 interface PeerGraphProps {
   peersCount: number;
+  peerIds?: string[];
   activeSource: TransferSource | null;
   isStreaming: boolean;
 }
 
-export default function PeerGraph({ peersCount, activeSource, isStreaming }: PeerGraphProps) {
+export default function PeerGraph({ peersCount, peerIds = [], activeSource, isStreaming }: PeerGraphProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -19,12 +20,13 @@ export default function PeerGraph({ peersCount, activeSource, isStreaming }: Pee
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let animationFrameId: number;
+    let animationFrameId = 0;
     let particleOffset = 0;
 
     const render = () => {
       const width = canvas.clientWidth;
       const height = canvas.clientHeight;
+      if (width === 0 || height === 0) return;
 
       // Handle Retina display pixel ratio
       const dpr = window.devicePixelRatio || 1;
@@ -73,7 +75,7 @@ export default function PeerGraph({ peersCount, activeSource, isStreaming }: Pee
       ctx.textAlign = 'center';
       ctx.fillText('Origin', originX, originY + 24);
 
-      const displayPeers = Math.max(peersCount, 0);
+      const displayPeers = Math.max(peersCount, peerIds.length, 0);
 
       // Draw remote peer nodes around the center
       for (let i = 0; i < displayPeers; i++) {
@@ -94,7 +96,7 @@ export default function PeerGraph({ peersCount, activeSource, isStreaming }: Pee
 
         // Draw animated data flow particles if streaming via P2P
         if (activeSource === 'p2p' && isStreaming) {
-          const t = ((particleOffset + i * 0.3) % 1);
+          const t = (particleOffset + i * 0.3) % 1;
           const px = peerX + (centerX - peerX) * t;
           const py = peerY + (centerY - peerY) * t;
 
@@ -116,10 +118,11 @@ export default function PeerGraph({ peersCount, activeSource, isStreaming }: Pee
         ctx.lineWidth = 1.5;
         ctx.stroke();
 
+        const label = peerIds[i] ? peerIds[i].slice(0, 6) : `P-${i + 1}`;
         ctx.fillStyle = '#94a3b8';
         ctx.font = '10px JetBrains Mono, monospace';
         ctx.textAlign = 'center';
-        ctx.fillText(`P-${i + 1}`, peerX, peerY + 20);
+        ctx.fillText(label, peerX, peerY + 20);
       }
 
       // Draw Local Node (Center)
@@ -142,7 +145,9 @@ export default function PeerGraph({ peersCount, activeSource, isStreaming }: Pee
       ctx.restore();
 
       particleOffset = (particleOffset + 0.015) % 1;
-      if (activeSource === 'p2p' && isStreaming) animationFrameId = requestAnimationFrame(render);
+      if (activeSource === 'p2p' && isStreaming) {
+        animationFrameId = requestAnimationFrame(render);
+      }
     };
 
     const observer = new ResizeObserver(() => {
@@ -155,7 +160,7 @@ export default function PeerGraph({ peersCount, activeSource, isStreaming }: Pee
       observer.disconnect();
       cancelAnimationFrame(animationFrameId);
     };
-  }, [peersCount, activeSource, isStreaming]);
+  }, [peersCount, peerIds, activeSource, isStreaming]);
 
   return (
     <div style={{ width: '100%', height: '220px', position: 'relative' }}>

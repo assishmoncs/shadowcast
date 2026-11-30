@@ -44,7 +44,7 @@ go run .
 npm run dev:demo
 ```
 
-`npm run dev:library` watches the TypeScript library. `npm run build` produces library JavaScript and declarations, copies the library service worker into the demo, and builds the demo. Run the production demo locally with `npm start -w demo`. Set `NEXT_PUBLIC_SIGNALING_URL` before building when the browser should use a different WebSocket endpoint.
+`npm run dev:library` watches the TypeScript library. `npm run typecheck` checks library and demo TypeScript types. `npm run build` produces library JavaScript and declarations, copies the library service worker into the demo, and builds the demo. Run the production demo locally with `npm start -w demo`. Set `NEXT_PUBLIC_SIGNALING_URL` before building when the browser should use a different WebSocket endpoint.
 
 ## Use the library
 
@@ -58,6 +58,8 @@ import { assetIntegrity } from './generated-asset-manifest.js';
 const client = new ShadowCast({
   signalingUrl: 'wss://signal.example.com/ws',
   defaultRoom: 'site-assets-v1',
+  maxPeers: 12,
+  autoReconnect: true,
   assetIntegrity,
 });
 
@@ -68,13 +70,21 @@ const unsubscribe = client.on('transfer:complete', ({ source, bytes, durationMs 
 // Optional. A pinned asset request attempts to connect automatically.
 await client.connect();
 
-// Use the Blob directly when you manage the asset lifecycle yourself.
-const blob = await client.requestAssetBlob('/assets/banner.webp?v=2');
+// Warm the cache or swarm for upcoming assets without creating ObjectURLs.
+await client.preload(['/assets/hero.webp?v=2', '/assets/banner.webp?v=2']);
+
+// Use the Blob directly when you manage the asset lifecycle yourself (supports AbortSignal).
+const controller = new AbortController();
+const blob = await client.requestAssetBlob('/assets/banner.webp?v=2', { signal: controller.signal });
 
 // Each requestAsset call returns an ObjectURL owned by this client.
 const objectUrl = await client.requestAsset('/assets/banner.webp?v=2');
 const image = document.querySelector<HTMLImageElement>('#banner')!;
 image.src = objectUrl;
+
+// Inspect connected peers and cache usage
+const peers = client.getPeerIds();
+const cacheStats = await client.getCacheStats();
 
 // When the image is removed or replaced
 client.releaseAsset(objectUrl);
@@ -82,11 +92,11 @@ unsubscribe();
 client.destroy();
 ```
 
-`connect(room)` resolves after the signaling service accepts the room. Calling it with a different room closes the previous room's peer connections. `waitForPeers({ timeout })` resolves to a boolean that indicates whether a DataChannel opened. `stats` reports peer count, connection state, origin and peer bytes, cache hits, and completed network transfers.
+`connect(room)` resolves after the signaling service accepts the room. Calling it with a different room closes the previous room's peer connections. When an established signaling connection drops unexpectedly and `autoReconnect` is enabled, the client emits `connection:status` with `'reconnecting'` and retries with exponential backoff and jitter. `waitForPeers({ timeout })` resolves to a boolean that indicates whether a DataChannel opened. `stats` reports peer count, connection state, origin and peer bytes, P2P offload ratio, cache hits, and completed network transfers.
 
-Concurrent requests for the same normalized URL share the Blob transfer. HTTP requests omit credentials, and cross-origin assets must allow the calling origin through CORS. URL fragments are stripped, and query strings remain part of the asset identity. The cache applies its configured TTL and respects origin `max-age`, `Age`, and `Expires` where visible. Responses marked private, requiring revalidation through `no-cache`, or disallowing storage are skipped, as are responses with `Vary` fields beyond `Accept-Encoding`. IndexedDB failures switch the instance to memory storage.
+Concurrent requests for the same normalized URL share the Blob transfer; aborting one caller's `AbortSignal` rejects only that caller without interrupting coalesced peers. HTTP requests omit credentials, and cross-origin assets must allow the calling origin through CORS. URL fragments are stripped, and query strings remain part of the asset identity. The cache applies its configured TTL and respects origin `max-age`, `Age`, and `Expires` where visible. Responses marked private, requiring revalidation through `no-cache`, or disallowing storage are skipped, as are responses with `Vary` fields beyond `Accept-Encoding`. IndexedDB failures switch the instance to memory storage.
 
-`clearCache()` clears the active cache and revokes ObjectURLs owned by the client. `destroy()` cancels connection setup and transfers, detaches the service-worker message handler, and revokes ObjectURLs. Persistent entries remain available across instances. Use `unregisterServiceWorker()` to remove the browser registration explicitly.
+`clearCache()` clears the active cache and revokes ObjectURLs owned by the client. `destroy()` cancels connection setup, pending reconnects, and transfers, detaches the service-worker message handler, and revokes ObjectURLs. Persistent entries remain available across instances. Use `unregisterServiceWorker()` to remove the browser registration explicitly.
 
 ### Service worker
 
@@ -113,21 +123,27 @@ The module worker uses the requesting tab's configuration and asks that tab for 
 | Option | Default | Behavior |
 | --- | --- | --- |
 | `signalingUrl` | `ws://localhost:8080/ws` | WebSocket endpoint |
+| `authToken` | Empty | Optional shared secret appended as `?token=` on signaling WebSocket connections |
 | `defaultRoom` | `shadowcast-global` | Initial signaling room |
 | `iceServers` | Public Google STUN servers | RTC configuration. Supply TURN servers for relay connectivity |
+| `maxPeers` | `12` | Maximum simultaneous WebRTC peer connections per client |
+| `autoReconnect` | `true` | Automatically reconnect with exponential backoff + jitter after an unexpected signaling drop |
+| `maxReconnectAttempts` | `10` | Maximum consecutive automatic reconnection attempts |
+| `reconnectBaseDelayMs` | `1,000 ms` | Base backoff delay for automatic reconnection |
+| `reconnectMaxDelayMs` | `30,000 ms` | Maximum backoff delay cap for automatic reconnection |
 | `assetIntegrity` | Empty | Public asset URL to SHA-256 and MIME type mapping |
 | `allowUnverifiedPeers` | `false` | Demo mode for unpinned P2P assets. Peer-provided digests detect corruption but cannot establish authenticity |
 | `verifyIntegrity` | `true` | Verify per-chunk and full-asset peer digests. Manifest verification is always enforced |
 | `chunkSize` | 64 KiB | Positive integer chunk size, capped at 64 KiB |
 | `peerWaitTimeout` | 1,500 ms | Time to wait for a DataChannel after joining. Zero skips the wait |
-| `p2pTimeout` | 5,000 ms | Time to collect advertisements and receive an asset once peers are available |
+| `p2pTimeout` | 5,000 ms | Idle deadline for peer responses and chunk delivery once peers are available |
 | `httpTimeout` | 30,000 ms | HTTP request and body-read deadline |
 | `cache.driver` | `indexeddb` | Persistent IndexedDB or in-memory storage |
 | `cache.maxSizeBytes` | 250 MiB | Cache byte budget |
 | `cache.maxEntries` | 500 | Cache entry budget |
 | `cache.ttlMs` | 7 days | Maximum local age. Zero disables the local TTL while preserving origin expiry |
 
-The swarm accepts assets up to 64 MiB and 4,096 chunks per asset, with up to eight simultaneous downloads per client. Larger assets can still use HTTP. Compatible advertisements share the same digest and chunk layout. The scheduler distributes requested pieces across available peers and reassigns their unfinished pieces when they disconnect.
+The swarm accepts assets up to 64 MiB and 4,096 chunks per asset, with up to eight simultaneous downloads per client. Larger assets can still use HTTP. Compatible advertisements share the same digest and chunk layout. The scheduler distributes requested pieces across available peers, periodically reassigns stalled pieces, evicts peers that deliver corrupted chunks when healthy peers remain, and reassigns unfinished pieces when peers disconnect.
 
 ## Deploy signaling
 
@@ -156,13 +172,14 @@ From the repository root:
 
 ```sh
 npm ci
+npm run typecheck
 npm test
 npm run build
 npx playwright install chromium
 npm run test:e2e
 ```
 
-The TypeScript suite covers hashing, URL identity, IndexedDB migration and concurrent eviction, peer scheduling, cancellation, cache policy, and simulated mesh transfers. The Chromium suite builds the real dashboard, starts Go signaling and Next.js on ports 8080 and 3100, and exercises WebRTC transfer across separate browser contexts and service-worker fetch behavior.
+The TypeScript suite covers hashing, URL identity, IndexedDB migration and concurrent eviction, peer scheduling, cancellation, reconnection, `maxPeers` enforcement, `preload`, cache policy, and simulated mesh transfers. The Chromium suite builds the real dashboard, starts Go signaling and Next.js on ports 8080 and 3100, and exercises WebRTC transfer across separate browser contexts and service-worker fetch behavior.
 
 From `signaling/`:
 

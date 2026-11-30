@@ -4,6 +4,10 @@ import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { ShadowCast } from 'shadowcast';
 
+function getErrorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 export default function PlaygroundPage() {
   const [logs, setLogs] = useState<string[]>([]);
   const [statsJson, setStatsJson] = useState<string>('{}');
@@ -41,7 +45,7 @@ export default function PlaygroundPage() {
     sc.on('transfer:start', ({ url, source }) =>
       addLog(`Event 'transfer:start' -> source: ${source}, url: ${url.slice(0, 35)}...`)
     );
-    sc.on('transfer:complete', ({ url, source, durationMs, bytes }) =>
+    sc.on('transfer:complete', ({ source, durationMs, bytes }) =>
       addLog(
         `Event 'transfer:complete' -> source: ${source}, bytes: ${bytes}, duration: ${durationMs}ms`
       )
@@ -71,8 +75,8 @@ export default function PlaygroundPage() {
       addLog(`Executing: sc.connect("${inputRoom}")`);
       await scRef.current.connect(inputRoom);
       addLog(`Connected successfully to room "${inputRoom}"`);
-    } catch (err: any) {
-      addLog(`Error in connect: ${err.message}`);
+    } catch (err: unknown) {
+      addLog(`Error in connect: ${getErrorMessage(err)}`);
     } finally {
       setIsRunning(false);
     }
@@ -87,10 +91,21 @@ export default function PlaygroundPage() {
       const objectUrl = await sc.requestAsset(inputUrl);
       addLog(`Resolved ObjectURL: ${objectUrl.slice(0, 35)}...`);
       sc.releaseAsset(objectUrl);
-    } catch (err: any) {
-      addLog(`Error in requestAsset: ${err.message}`);
+    } catch (err: unknown) {
+      addLog(`Error in requestAsset: ${getErrorMessage(err)}`);
     } finally {
       setIsRunning(false);
+    }
+  };
+
+  const handleInspectCache = async () => {
+    const sc = scRef.current;
+    if (!sc) return;
+    try {
+      const stats = await sc.getCacheStats();
+      addLog(`Cache stats -> ${stats.entriesCount} entries, ${stats.sizeBytes} bytes`);
+    } catch (err: unknown) {
+      addLog(`Error in getCacheStats: ${getErrorMessage(err)}`);
     }
   };
 
@@ -160,22 +175,38 @@ export default function PlaygroundPage() {
 
             <div>
               <div className="stat-label" style={{ marginBottom: '0.4rem' }}>
-                3. Cache Actions (<code>sc.clearCache</code>)
+                3. Cache Actions (<code>sc.getCacheStats</code> / <code>sc.clearCache</code>)
               </div>
-              <button
-                onClick={handleClearCache}
-                style={{
-                  background: 'rgba(239, 68, 68, 0.15)',
-                  border: '1px solid rgba(239, 68, 68, 0.35)',
-                  color: '#f87171',
-                  padding: '0.6rem 1rem',
-                  borderRadius: '8px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                Clear IndexedDB Cache
-              </button>
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <button
+                  onClick={handleInspectCache}
+                  style={{
+                    background: 'rgba(56, 189, 248, 0.15)',
+                    border: '1px solid rgba(56, 189, 248, 0.35)',
+                    color: 'var(--accent-blue)',
+                    padding: '0.6rem 1rem',
+                    borderRadius: '8px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Inspect Cache Stats
+                </button>
+                <button
+                  onClick={handleClearCache}
+                  style={{
+                    background: 'rgba(239, 68, 68, 0.15)',
+                    border: '1px solid rgba(239, 68, 68, 0.35)',
+                    color: '#f87171',
+                    padding: '0.6rem 1rem',
+                    borderRadius: '8px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Clear IndexedDB Cache
+                </button>
+              </div>
             </div>
 
             <div>
@@ -203,7 +234,7 @@ export default function PlaygroundPage() {
         {/* Live Console Output Column */}
         <div className="panel">
           <div className="panel-header">
-            <div className="panel-title">Real-Time Event & Execution Console</div>
+            <div className="panel-title">Real-Time Event &amp; Execution Console</div>
             <button
               onClick={() => setLogs([])}
               style={{

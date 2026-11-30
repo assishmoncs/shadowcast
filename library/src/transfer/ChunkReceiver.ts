@@ -12,7 +12,7 @@ export interface ChunkReceiverCallbacks {
   onAssetComplete: (assetId: string, blob: Blob) => void;
   onChunkReceived?: (assetId: string, chunkIndex: number, peerId: string) => void;
   onChunkProgress?: (assetId: string, received: number, total: number, bytesReceived: number) => void;
-  onIntegrityError?: (assetId: string, reason: string) => void;
+  onIntegrityError?: (assetId: string, reason: string, peerId?: string) => void;
 }
 
 interface TransferBuffer {
@@ -151,12 +151,12 @@ export class ChunkReceiver {
       if (this.buffers.get(assetId) !== transfer || transfer.parts.has(index)) return;
       if (this.callbacks.acceptChunk && !this.callbacks.acceptChunk(assetId, peerId, transfer.total, transfer.hash)) return;
       if (!matches) {
-        this.callbacks.onIntegrityError?.(assetId, `Chunk ${index} SHA-256 mismatch`);
+        this.callbacks.onIntegrityError?.(assetId, `Chunk ${index} SHA-256 mismatch`, peerId);
         return;
       }
       if (transfer.size + bytes.byteLength > MAX_SWARM_ASSET_BYTES) {
         this.clearAsset(assetId);
-        this.callbacks.onIntegrityError?.(assetId, 'Swarm asset exceeds the size limit');
+        this.callbacks.onIntegrityError?.(assetId, 'Swarm asset exceeds the size limit', peerId);
         return;
       }
 
@@ -166,7 +166,7 @@ export class ChunkReceiver {
       this.callbacks.onChunkProgress?.(assetId, transfer.parts.size, transfer.total, transfer.size);
       await this.tryReassemble(assetId, transfer);
     } finally {
-      const remaining = this.verificationBytes.get(peerId)! - bytes.byteLength;
+      const remaining = (this.verificationBytes.get(peerId) ?? 0) - bytes.byteLength;
       if (remaining > 0) this.verificationBytes.set(peerId, remaining);
       else this.verificationBytes.delete(peerId);
     }
