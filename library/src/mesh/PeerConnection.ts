@@ -57,31 +57,21 @@ export class PeerConnection {
       }
     };
 
-    this.pc.onconnectionstatechange = () => {
+    const onStateChange = () => {
       if (this.closed) return;
-      const state = this.pc.connectionState;
-      if (state === 'connected') {
-        this.clearDisconnectGrace();
-      } else if (state === 'disconnected') {
-        this.scheduleDisconnectGrace();
-      } else if (state === 'failed' || state === 'closed') {
+      const connection = this.pc.connectionState;
+      const ice = this.pc.iceConnectionState;
+      if (connection === 'failed' || connection === 'closed' || ice === 'failed' || ice === 'closed') {
         this.clearDisconnectGrace();
         this.callbacks.onDisconnect();
-      }
-    };
-
-    this.pc.oniceconnectionstatechange = () => {
-      if (this.closed) return;
-      const state = this.pc.iceConnectionState;
-      if (state === 'connected' || state === 'completed') {
-        this.clearDisconnectGrace();
-      } else if (state === 'disconnected') {
+      } else if (connection === 'disconnected' || ice === 'disconnected') {
         this.scheduleDisconnectGrace();
-      } else if (state === 'failed' || state === 'closed') {
+      } else {
         this.clearDisconnectGrace();
-        this.callbacks.onDisconnect();
       }
     };
+    this.pc.onconnectionstatechange = onStateChange;
+    this.pc.oniceconnectionstatechange = onStateChange;
 
     this.pc.ondatachannel = (event) => {
       if (!this.closed && event.channel) {
@@ -106,7 +96,6 @@ export class PeerConnection {
 
     this.dc.onopen = () => {
       if (!this.closed) {
-        this.clearDisconnectGrace();
         this.callbacks.onDataChannelOpen();
       }
     };

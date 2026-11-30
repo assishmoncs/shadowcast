@@ -12,11 +12,15 @@ export interface MeshManagerCallbacks {
   onDataMessage: (data: ArrayBuffer | string, peerId: string) => void;
 }
 
+const PEER_SETUP_TIMEOUT_MS = 20_000;
+
 export class MeshManager {
   private peers: Map<string, PeerConnection> = new Map();
   private activeOpenPeers: Set<string> = new Set();
   private peerWaiters: Set<(ready: boolean) => void> = new Set();
   private pendingIce = new Map<string, RTCIceCandidateInit[]>();
+  private queuedPeers = new Set<string>();
+  private setupTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly maxPeers: number;
 
   constructor(
@@ -90,8 +94,11 @@ export class MeshManager {
 
   async maybeInitiateOffer(peerId: string): Promise<void> {
     if (typeof peerId !== 'string' || !peerId || peerId === this.localPeerId ||
-        !this.shouldInitiate(peerId) || this.peers.has(peerId) ||
-        this.peers.size >= this.maxPeers) {
+        !this.shouldInitiate(peerId) || this.peers.has(peerId)) {
+      return;
+    }
+    if (this.peers.size >= this.maxPeers) {
+      this.queuedPeers.add(peerId);
       return;
     }
     await this.initiateOffer(peerId);
@@ -102,6 +109,10 @@ export class MeshManager {
     if (peer && peer.pc.signalingState !== 'closed') {
       return peer;
     }
+    if (!peer && this.peers.size >= this.maxPeers) {
+      throw new Error('[ShadowCast] Peer connection limit reached');
+    }
+    this.clearSetupTimer(peerId);
 
     peer = new PeerConnection(peerId, this.iceServers, {
       onIceCandidate: (candidate) => {
@@ -111,6 +122,7 @@ export class MeshManager {
         this.callbacks.onDataMessage(data, peerId);
       },
       onDataChannelOpen: () => {
+        this.clearSetupTimer(peerId);
         const wasOpen = this.activeOpenPeers.has(peerId);
         this.activeOpenPeers.add(peerId);
         this.notifyPeerWaiters(true);
@@ -127,6 +139,8 @@ export class MeshManager {
     });
 
     this.peers.set(peerId, peer);
+    this.queuedPeers.delete(peerId);
+    this.setupTimers.set(peerId, setTimeout(() => this.disconnectPeer(peerId), PEER_SETUP_TIMEOUT_MS));
     const candidates = this.pendingIce.get(peerId);
     this.pendingIce.delete(peerId);
     if (candidates) {
@@ -207,6 +221,8 @@ export class MeshManager {
   }
 
   disconnectPeer(peerId: string): void {
+    this.clearSetupTimer(peerId);
+    this.queuedPeers.delete(peerId);
     this.pendingIce.delete(peerId);
     const peer = this.peers.get(peerId);
     const wasActive = this.activeOpenPeers.delete(peerId);
@@ -217,6 +233,20 @@ export class MeshManager {
     if (wasActive) {
       this.callbacks.onPeerLeave?.(peerId, this.openPeersCount);
     }
+    if (peer && this.peers.size < this.maxPeers) {
+      const next = this.queuedPeers.values().next().value;
+      if (next !== undefined) {
+        this.queuedPeers.delete(next);
+        void this.maybeInitiateOffer(next).catch((error) => {
+          console.warn('[ShadowCast] Failed to connect queued peer:', error);
+        });
+      }
+    }
+  }
+
+  private clearSetupTimer(peerId: string): void {
+    clearTimeout(this.setupTimers.get(peerId));
+    this.setupTimers.delete(peerId);
   }
 
   broadcast(message: string | ArrayBuffer): number {
@@ -298,6 +328,9 @@ export class MeshManager {
     this.peers.clear();
     this.activeOpenPeers.clear();
     this.pendingIce.clear();
+    this.queuedPeers.clear();
+    for (const timer of this.setupTimers.values()) clearTimeout(timer);
+    this.setupTimers.clear();
     this.notifyPeerWaiters(false);
     for (const peer of peers) peer.close();
     for (const id of opened) this.callbacks.onPeerLeave?.(id, this.openPeersCount);

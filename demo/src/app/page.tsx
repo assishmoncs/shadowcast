@@ -160,6 +160,7 @@ export default function ShadowCastDemo() {
       setCacheHits((prev) => prev + 1);
       setCurrentSource('cache');
       setLastDurationMs(0);
+      setLastBytes(null);
       setLogs((prev) => [
         {
           id: generateUUID(),
@@ -253,6 +254,7 @@ export default function ShadowCastDemo() {
     setProgressPercent(0);
     setCurrentSource(null);
     setLastDurationMs(null);
+    setLastBytes(null);
     setAssetUrl('');
     setGalleryUrls([]);
 
@@ -274,6 +276,8 @@ export default function ShadowCastDemo() {
     setError(null);
     setProgressPercent(0);
     setCurrentSource(null);
+    setLastDurationMs(null);
+    setLastBytes(null);
     setAssetUrl('');
     setGalleryUrls([]);
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { ShadowCast } from '../core/ShadowCast.js';
 import { SignalingClient } from '../signaling/SignalingClient.js';
 import { MeshManager } from '../mesh/MeshManager.js';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 
 class MockReconnectSocket {
   static OPEN = 1;
@@ -42,6 +43,75 @@ function installMockSocket(t: TestContext) {
     globalThis.WebSocket = original;
   });
 }
+
+test('Signaling retries multiple failed joins and emits close when the budget is exhausted', async (t) => {
+  installMockSocket(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const client = new SignalingClient('ws://localhost:8080/ws', {
+    autoReconnect: true, maxReconnectAttempts: 2, reconnectBaseDelayMs: 10, reconnectMaxDelayMs: 10,
+  });
+  t.after(() => client.disconnect());
+  const attempts: number[] = [];
+  const close = t.mock.fn();
+  client.onReconnecting((attempt) => attempts.push(attempt));
+  client.onClose(close);
+  const joining = client.connect('room', 'peer');
+  const [initial] = MockReconnectSocket.instances;
+  initial.open();
+  initial.receive({ type: 'room-peers', room: 'room', id: 'peer', peers: [] });
+  await joining;
+
+  initial.close();
+  t.mock.timers.tick(10);
+  const [, firstRetry] = MockReconnectSocket.instances;
+  firstRetry.onerror?.();
+  await nextTurn();
+  assert.deepEqual(attempts, [1, 2]);
+  assert.equal(close.mock.callCount(), 0);
+
+  t.mock.timers.tick(10);
+  const [, , lastRetry] = MockReconnectSocket.instances;
+  lastRetry.open();
+  lastRetry.receive({ type: 'error', error: 'Room is full' });
+  await nextTurn();
+  t.mock.timers.tick(100);
+  assert.equal(close.mock.callCount(), 1);
+  assert.equal(MockReconnectSocket.instances.length, 3);
+  assert.equal(client.isConnected, false);
+});
+
+test('An asset request falls back to HTTP without canceling signaling backoff', async (t) => {
+  installMockSocket(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const rtc = globalThis.RTCPeerConnection;
+  globalThis.RTCPeerConnection = class {} as typeof RTCPeerConnection;
+  t.after(() => { globalThis.RTCPeerConnection = rtc; });
+  const client = new ShadowCast({
+    allowUnverifiedPeers: true,
+    reconnectBaseDelayMs: 50,
+    reconnectMaxDelayMs: 50,
+    cache: { driver: 'memory' },
+  });
+  t.after(() => client.destroy());
+  t.mock.method(globalThis, 'fetch', async () => new Response('from origin'));
+  const joining = client.connect('room');
+  const [initial] = MockReconnectSocket.instances;
+  const ack = { type: 'room-peers', room: 'room', id: client.peerId, peers: [] };
+  initial.open();
+  initial.receive(ack);
+  await joining;
+  initial.close();
+
+  assert.equal(await (await client.requestAssetBlob('https://example.com/asset')).text(), 'from origin');
+  assert.equal(client.connectionState, 'reconnecting');
+  assert.equal(MockReconnectSocket.instances.length, 1);
+  t.mock.timers.tick(50);
+  const [, retry] = MockReconnectSocket.instances;
+  retry.open();
+  retry.receive(ack);
+  await nextTurn();
+  assert.equal(client.connectionState, 'connected');
+});
 
 test('SignalingClient appends authToken query parameter and auto-reconnects after unexpected drop', async (t) => {
   installMockSocket(t);
@@ -88,6 +158,7 @@ test('SignalingClient appends authToken query parameter and auto-reconnects afte
 });
 
 test('MeshManager enforces maxPeers cap for both outgoing and incoming offers', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const originalRTC = globalThis.RTCPeerConnection;
   class MinimalPC {
     signalingState = 'stable';
@@ -150,6 +221,14 @@ test('MeshManager enforces maxPeers cap for both outgoing and incoming offers', 
     sdp: { type: 'offer', sdp: 'v=0' },
   });
   assert.equal(sentAnswers.length, 0, 'Should ignore incoming offers when already at maxPeers');
+
+  await mesh.handleSignalingMessage({ type: 'peer-left', id: 'peer-1' });
+  await nextTurn();
+  assert.deepEqual(sentOffers, ['peer-1', 'peer-2', 'peer-3']);
+
+  t.mock.timers.tick(20_000);
+  await nextTurn();
+  assert.deepEqual(sentOffers, ['peer-1', 'peer-2', 'peer-3', 'peer-4']);
 });
 
 test('ShadowCast supports AbortSignal cancellation, preload, and cache/stats inspection', async (t) => {

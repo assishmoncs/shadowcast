@@ -38,16 +38,17 @@ export class PiecePicker {
     peerMap.set(peerId, new Set(chunkIndices));
   }
 
-  unregisterPeer(peerId: string): Map<string, number[]> {
+  unregisterPeer(peerId: string, onlyAssetId?: string): Map<string, number[]> {
     const unassignedPerAsset: Map<string, number[]> = new Map();
 
     // Clean up availability
-    for (const [, peerMap] of this.swarmAvailability.entries()) {
-      peerMap.delete(peerId);
+    for (const [assetId, peerMap] of this.swarmAvailability) {
+      if (onlyAssetId === undefined || onlyAssetId === assetId) peerMap.delete(peerId);
     }
 
     // Identify chunks that were assigned to the disconnected peer
     for (const [assetId, assignments] of this.activeAssignments.entries()) {
+      if (onlyAssetId !== undefined && onlyAssetId !== assetId) continue;
       const reassignList: number[] = [];
       for (const [chunkIdx, info] of assignments.entries()) {
         if (info.peerId === peerId) {
@@ -87,8 +88,8 @@ export class PiecePicker {
     const assignmentsMap = this.activeAssignments.get(assetId)!;
 
     // Determine chunks still needing download
-    const neededChunks: number[] = [];
-    const now = Date.now();
+    const neededChunks = new Map<number, string | undefined>();
+    const now = performance.now();
     for (let i = 0; i < totalChunks; i++) {
       if (alreadyReceived.has(i)) {
         assignmentsMap.delete(i);
@@ -101,14 +102,14 @@ export class PiecePicker {
         !current ||
         !validPeers.has(current.peerId) ||
         (peerMap && !peerMap.get(current.peerId)?.has(i)) ||
-        now - current.assignedAt > this.assignmentTimeoutMs
+        now - current.assignedAt >= this.assignmentTimeoutMs
       ) {
         assignmentsMap.delete(i);
-        neededChunks.push(i);
+        neededChunks.set(i, current?.peerId);
       }
     }
 
-    if (neededChunks.length === 0) {
+    if (neededChunks.size === 0) {
       return [];
     }
 
@@ -126,19 +127,23 @@ export class PiecePicker {
       }
     }
 
-    for (let i = 0; i < neededChunks.length; i++) {
-      const chunkIdx = neededChunks[i];
-
-      // Select capable peer with minimum assigned load
+    for (const [chunkIdx, previousPeer] of neededChunks) {
+      // Prefer another capable peer when an assignment expired.
       let chosenPeer: string | undefined;
       let minLoad = Infinity;
       for (const candidate of validPeers) {
         if (peerMap && !peerMap.get(candidate)?.has(chunkIdx)) continue;
+        if (candidate === previousPeer) continue;
         const load = peerLoad.get(candidate)!;
         if (load < minLoad) {
           minLoad = load;
           chosenPeer = candidate;
         }
+      }
+      if (chosenPeer === undefined && previousPeer !== undefined && validPeers.has(previousPeer) &&
+          (!peerMap || peerMap.get(previousPeer)?.has(chunkIdx))) {
+        chosenPeer = previousPeer;
+        minLoad = peerLoad.get(previousPeer)!;
       }
       if (chosenPeer === undefined) continue;
 

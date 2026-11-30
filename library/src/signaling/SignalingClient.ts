@@ -20,6 +20,8 @@ interface Connection {
   finish: (error?: Error) => void;
 }
 
+const MAX_TIMER_MS = 2_147_483_647;
+
 function buildSocketUrl(baseUrl: string, authToken?: string): string {
   if (!authToken) return baseUrl;
   try {
@@ -60,7 +62,7 @@ export class SignalingClient {
       ? { connectTimeoutMs: optionsOrTimeout }
       : optionsOrTimeout;
     this.connectTimeoutMs = Number.isFinite(opts.connectTimeoutMs) && opts.connectTimeoutMs! > 0
-      ? opts.connectTimeoutMs!
+      ? Math.min(opts.connectTimeoutMs!, MAX_TIMER_MS)
       : 10000;
     this.authToken = opts.authToken || undefined;
     this.autoReconnect = opts.autoReconnect ?? false;
@@ -71,7 +73,7 @@ export class SignalingClient {
       ? opts.reconnectBaseDelayMs!
       : 1000;
     this.reconnectMaxDelayMs = Number.isFinite(opts.reconnectMaxDelayMs) && opts.reconnectMaxDelayMs! > 0
-      ? opts.reconnectMaxDelayMs!
+      ? Math.min(opts.reconnectMaxDelayMs!, MAX_TIMER_MS)
       : 30000;
   }
 
@@ -80,15 +82,21 @@ export class SignalingClient {
       throw new Error('[SignalingClient] Room and peer IDs are required');
     }
 
-    this.cancelReconnect();
-
     const current = this.connection;
     if (current?.room === room && current.peerId === peerId) {
       return current.joined;
     }
 
+    this.cancelReconnect();
+    this.lastSession = null;
+    this.reconnectAttempts = 0;
+    return this.open(room, peerId);
+  }
+
+  private async open(room: string, peerId: string): Promise<void> {
+    const current = this.connection;
     const reuseSocket = this.isConnected && current?.peerId === peerId;
-    if (!reuseSocket) this.disconnect();
+    if (!reuseSocket) this.close(new Error('[SignalingClient] Connection canceled'));
     const socket = reuseSocket ? current.socket : new WebSocket(buildSocketUrl(this.url, this.authToken));
     let finish!: Connection['finish'];
     const joined = new Promise<void>((resolve, reject) => {
@@ -181,12 +189,32 @@ export class SignalingClient {
 
     const attempt = ++this.reconnectAttempts;
     const expDelay = Math.min(
-      this.reconnectBaseDelayMs * Math.pow(2, attempt - 1),
+      this.reconnectBaseDelayMs * 2 ** (attempt - 1),
       this.reconnectMaxDelayMs
     );
     const jitter = expDelay * (0.2 * Math.random());
-    const delayMs = Math.round(expDelay + jitter);
+    const delayMs = Math.min(Math.round(expDelay + jitter), this.reconnectMaxDelayMs);
     const session = this.lastSession;
+
+    this.reconnectTimer = setTimeout(async () => {
+      this.reconnectTimer = null;
+      if (this.lastSession !== session) return;
+      try {
+        await this.open(session.room, session.peerId);
+      } catch {
+        if (this.lastSession === session) this.scheduleReconnect();
+        return;
+      }
+      if (!this.isConnected || this.connection?.room !== session.room ||
+          this.connection.peerId !== session.peerId) return;
+      for (const handler of Array.from(this.reconnectedHandlers)) {
+        try {
+          handler();
+        } catch (err) {
+          console.error('[SignalingClient] Error in reconnected handler:', err);
+        }
+      }
+    }, delayMs);
 
     for (const handler of Array.from(this.reconnectingHandlers)) {
       try {
@@ -195,26 +223,6 @@ export class SignalingClient {
         console.error('[SignalingClient] Error in reconnecting handler:', err);
       }
     }
-
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      if (!this.lastSession || this.lastSession !== session) return;
-      void this.connect(session.room, session.peerId)
-        .then(() => {
-          for (const handler of Array.from(this.reconnectedHandlers)) {
-            try {
-              handler();
-            } catch (err) {
-              console.error('[SignalingClient] Error in reconnected handler:', err);
-            }
-          }
-        })
-        .catch(() => {
-          if (this.lastSession === session) {
-            this.scheduleReconnect();
-          }
-        });
-    }, delayMs);
   }
 
   private close(error: Error, notify = false): void {

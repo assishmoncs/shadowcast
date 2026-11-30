@@ -2,6 +2,31 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PiecePicker } from '../transfer/PiecePicker.js';
 
+test('PiecePicker gives an expired chunk to another available peer', (t) => {
+  let time = 0;
+  t.mock.method(performance, 'now', () => time);
+  const picker = new PiecePicker(100);
+  for (const peer of ['a', 'b']) picker.registerPeerChunks('asset', peer, [0]);
+  const plan = () => picker.planPieceRequests('asset', 1, new Set(), ['a', 'b']);
+  assert.deepEqual(plan(), [{ peerId: 'a', indices: [0] }]);
+  time = 99;
+  assert.deepEqual(plan(), []);
+  time = 100;
+  assert.deepEqual(plan(), [{ peerId: 'b', indices: [0] }]);
+});
+
+test('Removing a peer for one asset leaves its other downloads assigned', () => {
+  const picker = new PiecePicker();
+  for (const asset of ['first', 'second']) {
+    picker.registerPeerChunks(asset, 'a', [0]);
+    picker.registerPeerChunks(asset, 'b', [0]);
+    assert.deepEqual(picker.planPieceRequests(asset, 1, new Set(), ['a', 'b']), [{ peerId: 'a', indices: [0] }]);
+  }
+  assert.deepEqual([...picker.unregisterPeer('a', 'first')], [['first', [0]]]);
+  assert.deepEqual(picker.planPieceRequests('first', 1, new Set(), ['a', 'b']), [{ peerId: 'b', indices: [0] }]);
+  assert.deepEqual(picker.planPieceRequests('second', 1, new Set(), ['a', 'b']), []);
+});
+
 test('PiecePicker distributes chunk slices evenly across connected peers', () => {
   const picker = new PiecePicker();
   const assetId = 'asset-123';

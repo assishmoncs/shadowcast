@@ -156,7 +156,7 @@ export class ChunkReceiver {
       }
       if (transfer.size + bytes.byteLength > MAX_SWARM_ASSET_BYTES) {
         this.clearAsset(assetId);
-        this.callbacks.onIntegrityError?.(assetId, 'Swarm asset exceeds the size limit', peerId);
+        this.callbacks.onIntegrityError?.(assetId, 'Swarm asset exceeds the size limit');
         return;
       }
 

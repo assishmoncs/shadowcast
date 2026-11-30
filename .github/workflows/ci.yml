@@ -2,7 +2,7 @@ name: ShadowCast CI
 
 on:
   push:
-    branches: [main, master, beta]
+    branches: [main, master, beta, upgrade]
   pull_request:
 
 permissions:

@@ -119,6 +119,34 @@ test('PeerConnection queues ICE candidates arriving before setRemoteDescription 
   assert.equal((peer.pc as any).addedCandidates.length, 2);
 });
 
+test('PeerConnection keeps the disconnect grace period while either transport state is disconnected', (t) => {
+  installWebRTCMocks();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const disconnect = t.mock.fn();
+  const peer = new PeerConnection('remote', [], {
+    onIceCandidate: () => {},
+    onDataChannelMessage: () => {},
+    onDataChannelOpen: () => {},
+    onDataChannelClose: () => {},
+    onDisconnect: disconnect,
+  });
+  t.after(() => peer.close());
+  const pc = peer.pc as unknown as {
+    connectionState: RTCPeerConnectionState;
+    iceConnectionState: RTCIceConnectionState;
+    onconnectionstatechange(): void;
+    oniceconnectionstatechange(): void;
+  };
+  pc.connectionState = 'disconnected';
+  pc.onconnectionstatechange();
+  pc.iceConnectionState = 'connected';
+  pc.oniceconnectionstatechange();
+  t.mock.timers.tick(4999);
+  assert.equal(disconnect.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(disconnect.mock.callCount(), 1);
+});
+
 test('MeshManager initiates offers deterministically and resolves waitForPeers on cleanup', async () => {
   installWebRTCMocks();
 

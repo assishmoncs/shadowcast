@@ -37,6 +37,7 @@ interface SwarmTransfer {
   size?: number;
   chunkSize?: number;
   peers: Set<string>;
+  rejectedPeers: Set<string>;
   finished: boolean;
   collectTimer?: ReturnType<typeof setTimeout>;
   rescheduleTimer?: ReturnType<typeof setInterval>;
@@ -52,8 +53,10 @@ function assetUrl(rawUrl: string): string {
   return url.href;
 }
 
+const MAX_TIMER_MS = 2_147_483_647;
+
 function duration(value: number | undefined, fallback: number, minimum = 1): number {
-  return Number.isFinite(value) && value! >= minimum ? Math.min(value!, 2_147_483_647) : fallback;
+  return Number.isFinite(value) && value! >= minimum ? Math.min(value!, MAX_TIMER_MS) : fallback;
 }
 
 function abortError(signal: AbortSignal): Error {
@@ -146,7 +149,7 @@ export class ShadowCast {
       verifyIntegrity: config.verifyIntegrity ?? true,
       allowUnverifiedPeers: config.allowUnverifiedPeers ?? false,
     };
-    this.pieceTimeoutMs = Math.max(400, Math.min(2000, Math.floor(this.config.p2pTimeout / 2)));
+    this.pieceTimeoutMs = Math.max(1, Math.min(2000, Math.floor(this.config.p2pTimeout / 3)));
 
     for (const [url, metadata] of Object.entries(config.assetIntegrity ?? {})) {
       if (!/^[a-f0-9]{64}$/i.test(metadata.sha256) || !/^[\w.+-]+\/[\w.+-]+$/.test(metadata.mimeType)) {
@@ -198,13 +201,12 @@ export class ShadowCast {
       },
       onIntegrityError: (assetId, reason, peerId) => {
         const transfer = this.swarmTransfers.get(assetId);
-        if (!transfer) return;
+        if (!transfer || transfer.finished) return;
         this.events.emit('transfer:error', { url: transfer.url, error: new Error(reason) });
         if (peerId && transfer.peers.has(peerId) && transfer.peers.size > 1) {
-          // Evict only the misbehaving peer and recover missing chunks from remaining honest peers.
+          transfer.rejectedPeers.add(peerId);
           transfer.peers.delete(peerId);
-          this.chunkReceiver.clearPeer(peerId);
-          this.piecePicker.unregisterPeer(peerId);
+          this.piecePicker.unregisterPeer(peerId, assetId);
           this.scheduleSwarmPieces(assetId);
           return;
         }
@@ -250,6 +252,7 @@ export class ShadowCast {
   }
 
   private setConnectionState(state: ConnectionState): void {
+    if (state === this.currentConnectionState) return;
     this.currentConnectionState = state;
     this.events.emit('connection:status', { state });
   }
@@ -396,6 +399,7 @@ export class ShadowCast {
 
   private async requestFromSwarm(url: string): Promise<Blob | undefined> {
     if ((!this.integrity.has(url) && !this.config.allowUnverifiedPeers) ||
+        this.connectionState === 'reconnecting' ||
         typeof RTCPeerConnection === 'undefined' || typeof WebSocket === 'undefined') return;
     const room = this.currentRoom || this.config.defaultRoom;
     try {
@@ -413,13 +417,14 @@ export class ShadowCast {
     let resolve!: (blob?: Blob) => void;
     const result = new Promise<Blob | undefined>((done) => { resolve = done; });
     const start = performance.now();
-    const hardDeadlineMs = Math.max(this.config.p2pTimeout * 6, 60_000);
+    const hardDeadlineMs = Math.min(MAX_TIMER_MS, Math.max(this.config.p2pTimeout * 6, 60_000));
     let idleTimer: ReturnType<typeof setTimeout>;
     const hardTimer = setTimeout(() => transfer.finish(), hardDeadlineMs);
 
     const transfer: SwarmTransfer = {
       url,
       peers: new Set(),
+      rejectedPeers: new Set(),
       finished: false,
       touch: () => {
         if (transfer.finished) return;
@@ -529,7 +534,8 @@ export class ShadowCast {
   private handleSwarmBitfield(bitfield: SwarmBitfieldMessage, peerId: string): void {
     const { assetId, url, assetHash, totalChunks, availableChunks, sizeBytes, chunkSize } = bitfield;
     const transfer = this.swarmTransfers.get(assetId);
-    if (!transfer || transfer.finished || transfer.url !== url || totalChunks > MAX_SWARM_CHUNKS) return;
+    if (!transfer || transfer.finished || transfer.url !== url ||
+        transfer.rejectedPeers.has(peerId) || totalChunks > MAX_SWARM_CHUNKS) return;
     const pin = this.integrity.get(url);
     if (pin && pin.sha256 !== assetHash) return;
     if (transfer.total !== undefined &&
@@ -562,7 +568,7 @@ export class ShadowCast {
 
   private scheduleSwarmPieces(assetId: string): void {
     const transfer = this.swarmTransfers.get(assetId);
-    if (!transfer?.total) return;
+    if (!transfer?.total || transfer.finished) return;
     const assignments = this.piecePicker.planPieceRequests(
       assetId, transfer.total, this.chunkReceiver.getReceivedChunkIndices(assetId), this.meshManager.getOpenPeerIds()
     );
